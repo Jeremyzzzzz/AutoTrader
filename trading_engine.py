@@ -34,6 +34,7 @@ def process_kline_data(klines):
 class TradingEngine:
     MODE_BACKTEST = 'backtest'
     MODE_LIVE = 'live'
+    MODE_QTEST = 'qtest'  # 新增qtest模式
     
     def __init__(self, strategy, data_adapter, mode, capital=10000, trade_fee=0.0002):
         """
@@ -61,6 +62,11 @@ class TradingEngine:
         self.binance_client = None
         self.ws_manager = None
         self.backtest_start = None
+
+        # 套利策略相关
+        self.arbitrage_pairs = []  # 套利对列表
+        self.spread_history = []  # 价差历史记录
+        self.positions_record = []  # 新增：持仓记录列表
         
         # 日志配置
         logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -72,71 +78,150 @@ class TradingEngine:
     
         # 在TradingEngine类中添加新方法
     def run_qtest(self, start_date, end_date):
-        """实时回测（从交易所获取历史数据）"""
+        """实时回测（从交易所获取历史数据）- 支持多币种套利"""
         # 强制使用交易所数据源
         self.data_adapter.source = 'binance'
         
-        # 获取历史数据
-        symbol = self.strategy.symbol + "USDT"
-        data = self.data_adapter.load_data(
-            symbol,
-            self.strategy.timeframe,
-            start_date,
-            end_date,
-            btc_symbol='BTC_USDT_USDT',  # 新增BTC数据参数
-            eth_symbol='ETH_USDT_USDT',  # 新增ETH数据参数
-        )
-        # 验证数据日期范围
-        data_start = data.index.min()
-        data_end = data.index.max()
-        print(f"已获取数据，期望截止时间：{end_date}，实际截止时间：{data_end}")
-        time.sleep(5)
-        # 运行回测逻辑（复用原有回测流程）
-        self._run_backtest_core(data, start_date, end_date)
-        return self._generate_report()
-
-    def _run_backtest_core(self, data, start_date, end_date):
-        """复用回测核心逻辑"""
-        print(f"Starting realtime backtest from {start_date} to {end_date}")
-        # 清空历史记录
-        self.positions = []
-        self.trades = []
-        init_window = 72  # 取序列长度和特征窗口的较大值
-        # init_window = 72
-        for i in range(init_window, len(data)):
-
-            # 修改为仅使用已闭合K线（排除最新未闭合K线）
-            window_start = max(0, i - init_window)
-            current_data = data.iloc[window_start:i]  # 取前72根K线
-                
-            # 提前更新时间戳
-            current_time = data.index[i]
-            # 转换为北京时间 (UTC+8)
-            current_time = current_time.tz_localize('UTC').tz_convert('Asia/Shanghai').tz_localize(None)
-            print("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
-             # 新增调试日志
-            print(f"[回测窗口] 当前处理时间: {data.index[i]} | 输入窗口范围: {current_data.index[0]} ~ {current_data.index[-1]}, current_data size :{len(current_data)}")
-            self.strategy.update_data(current_data)
-            signal = self.strategy.get_latest_signal()
-            trade_time = current_time  # 最后一根K线后1小时  
-            # 新增：获取当前处理时段的完整K线数据（第i根K线）
-            current_kline = data.iloc[i]  # 新增代码     
-            # 新增数据同步机制
-            self.data_adapter.raw_data = current_data  # 供交易引擎访问原始数据
-            if signal:
-                self._execute_trade(signal, trade_time, current_kline)
-                # 记录持仓（与常规回测保持一致）
-                self.positions.append({
-                    'timestamp': trade_time,  # 存储已转换的时间
-                    'price': signal['price'],
-                    'position': self.position,
-                    'capital': self.capital
-                })
+        # 获取多币种历史数据
+        symbols = ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'DOGEUSDT']
+        multi_data = {}
         
-        # 统一生成报告
+        for symbol in symbols:
+            data = self.data_adapter.load_data(
+                symbol,
+                self.strategy.timeframe,
+                start_date,
+                end_date
+            )
+            multi_data[symbol] = data
+        
+        # 验证数据日期范围
+        data_start = min(df.index.min() for df in multi_data.values())
+        data_end = max(df.index.max() for df in multi_data.values())
+        print(f"已获取多币种数据，期望截止时间：{end_date}，实际截止时间：{data_end}")
+        
+        # 运行多币种回测逻辑
+        self._run_multi_backtest_core(multi_data, start_date, end_date)
+        return self._generate_arbitrage_report()
+
+    def _run_multi_backtest_core(self, multi_data, start_date, end_date):
+        """多币种回测核心逻辑"""
+        print(f"Starting multi-currency backtest from {start_date} to {end_date}")
+        
+        # 清空历史记录
+        self.positions = {}
+        self.trades = []
+        self.spread_history = []
+        
+        # 获取所有币种的时间索引交集
+        common_index = None
+        for symbol, data in multi_data.items():
+            if common_index is None:
+                common_index = data.index
+            else:
+                common_index = common_index.intersection(data.index)
+        
+        # 初始化窗口
+        init_window = 72
+        for i in range(init_window, len(common_index)):
+            current_time = common_index[i]
+            
+            # 准备当前时间点的多币种数据
+            current_multi_data = {}
+            for symbol, data in multi_data.items():
+                window_start = max(0, i - init_window)
+                current_data = data.iloc[window_start:i]
+                current_multi_data[symbol] = current_data
+            
+            # 转换为北京时间
+            current_time = current_time.tz_localize('UTC').tz_convert('Asia/Shanghai').tz_localize(None)
+            
+            print("="*80)
+            print(f"[多币种回测] 当前处理时间: {current_time}")
+            
+            # 更新策略数据（传入多币种数据）
+            self.strategy.update_multi_data(current_multi_data)
+
+            # 关键修复：调用calculate_signals生成新信号
+            self.strategy.calculate_signals()
+            
+            # 获取套利信号（支持多币种）
+            arbitrage_signals = self.strategy.get_arbitrage_signals()
+            
+            # 获取当前K线数据
+            current_klines = {}
+            for symbol, data in multi_data.items():
+                current_klines[symbol] = data.iloc[i]
+            print(f"arbitrage_signals: {arbitrage_signals}")
+            # 执行套利交易
+            if arbitrage_signals:
+                self._execute_arbitrage_trade(arbitrage_signals, current_time, current_klines)
+            
+            # 记录持仓和价差
+            self._record_positions(current_time, multi_data)
+        
+        # 保存回测时间
         self.backtest_start = start_date
         self.backtest_end = end_date
-        return self.real_generate_report()
+
+    def _execute_arbitrage_trade(self, arbitrage_signals, current_time, current_klines):
+        """执行套利交易（支持多币种同时交易）"""
+        count = 0
+        for signal in arbitrage_signals:
+            symbol = None
+            if count == 0:
+                symbol = signal.get('symbol', self.strategy.symbol1)
+            else:
+                symbol = signal.get('symbol', self.strategy.symbol2)
+            signal_type = signal.get('signal', 'HOLD')
+            price = signal.get('price', 0)
+            take_profit = signal.get('take_profit', 0)
+            stop_loss = signal.get('stop_loss', 0)
+            money = 10000
+            quantity = money / price
+            # 获取当前币种的K线数据
+            current_kline = current_klines.get(symbol, {})
+            if current_kline is None or (hasattr(current_kline, 'empty') and current_kline.empty):
+                continue
+                
+            current_high = current_kline.get('high', price)
+            current_low = current_kline.get('low', price)
+            current_price = current_kline.get('open', price)
+            
+            # 价格验证
+            def is_price_valid(signal_price, signal_type):
+                if signal_type in ['做多', '做空']:
+                    return current_low <= signal_price <= current_high
+                return False
+            
+            # 获取当前币种的持仓
+            current_position = self.positions.get(symbol, 0)
+            
+            # 新增：处理平仓信号
+            if signal_type == '平仓':
+                if current_position != 0:
+                    # 根据持仓方向平仓
+                    if current_position > 0:
+                        self._close_position(symbol, '策略平仓（做多）', current_price, current_time)
+                    elif current_position < 0:
+                        self._close_position(symbol, '策略平仓（做空）', current_price, current_time)
+                continue  # 平仓信号处理完毕，跳过后续逻辑
+            
+            # 处理平仓逻辑（原有逻辑，基于信号变化）
+            if current_position != 0:
+                if current_position > 0 and signal_type != '做多':
+                    self._close_position(symbol, '做多信号改变平仓', current_price, current_time)
+                elif current_position < 0 and signal_type != '做空':
+                    self._close_position(symbol, '做空信号改变平仓', current_price, current_time)
+            
+            # 处理开仓逻辑
+            if signal_type == '做多' and (current_position <= 0):
+                if is_price_valid(price, '做多'):
+                    self._open_position(symbol, '做多', price, quantity, take_profit, stop_loss, current_time)
+            
+            elif signal_type == '做空' and (current_position >= 0):
+                if is_price_valid(price, '做空'):
+                    self._open_position(symbol, '做空', price, -quantity, take_profit, stop_loss, current_time)
 
     def run_backtest(self, start, end):
         """运行回测"""
@@ -516,60 +601,239 @@ class TradingEngine:
                     timestamp=current_time
                 )
 
-    def _open_position(self, trade_type, price, quantity, take_profit, stop_loss, timestamp):
-        """统一处理开仓逻辑"""
-        print(f"\n=== {trade_type}开仓 ===")
+    def _open_position(self, symbol, trade_type, price, quantity, take_profit, stop_loss, timestamp):
+        """统一处理开仓逻辑（支持多币种）"""
+        print(f"\n=== {symbol} {trade_type}开仓 ===")
         print(f"时间: {timestamp.strftime('%Y-%m-%d %H:%M')}")
-        print(f"合约: {self.strategy.symbol}")
+        print(f"合约: {symbol}")
         print(f"方向: {trade_type} | 价格: {price:.4f}")
         print(f"数量: {abs(quantity):.4f} | 止盈: {take_profit:.4f} | 止损: {stop_loss:.4f}")
         
-        self.trades.append({
+        # 计算手续费
+        fee = price * abs(quantity) * self.trade_fee
+        
+        # 记录交易
+        trade_record = {
             'timestamp': timestamp,
+            'symbol': symbol,
             '类型': trade_type,
             '价格': price,
             '数量': abs(quantity),
             '止盈价': take_profit,
             '止损价': stop_loss,
             '收益': None,
-            '手续费': price * abs(quantity) * 0.0002,
-            '持仓时间(小时)': self.holding_hours  # 新增持仓时间记录
-        })
-        self.position = self.position + quantity
-        self.firstPosition = self.position
-        self.entry_price = price
-        self.max_added = self.max_added + 1
-    def _close_position(self, close_type, price, timestamp, close_quantity=None):
-        """统一处理平仓逻辑"""
-        print(f"\n=== 平仓操作 ===")
+            '手续费': fee,
+            '方向': 'LONG' if quantity > 0 else 'SHORT'
+        }
+        self.trades.append(trade_record)
+        
+        # 更新持仓
+        if symbol not in self.positions:
+            self.positions[symbol] = 0
+        self.positions[symbol] += quantity
+
+    def _close_position(self, symbol, close_type, price, timestamp, close_quantity=None):
+        """统一处理平仓逻辑（支持多币种）"""
+        if symbol not in self.positions or self.positions[symbol] == 0:
+            return
+            
+        current_position = self.positions[symbol]
+        close_quantity = abs(current_position) if close_quantity is None else min(abs(current_position), abs(close_quantity))
+        
+        print(f"\n=== {symbol} 平仓操作 ===")
         print(f"时间: {timestamp.strftime('%Y-%m-%d %H:%M')}")
         print(f"类型: {close_type} | 价格: {price:.4f}")
-        print(f"入场价: {self.entry_price:.4f} | 盈亏: {price - self.entry_price:.4f}")
-         # 计算实际持仓时间
-        holding_hours = (timestamp - self.entry_time).total_seconds() / 3600 if self.entry_time else 0
-        # 当前使用策略最新价格，应区分平仓类型
-        close_price = price
-        if '信号改变' in close_type or '减仓' in close_type:
-            close_price = self.strategy.data['close'].iloc[-1]  # 使用下根K线开盘价
-        close_quantity = abs(self.position) if close_quantity is None else min(abs(self.position), abs(close_quantity))
-        fee = close_quantity * close_price * 0.0002
-        proceeds = close_quantity * close_price - fee
         
-        self.trades.append({
+        # 计算收益
+        entry_price = self._get_average_entry_price(symbol)
+        if entry_price is None:
+            return
+            
+        fee = close_quantity * price * self.trade_fee
+        if current_position > 0:  # 多仓平仓
+            profit = (price - entry_price) * close_quantity - fee
+        else:  # 空仓平仓
+            profit = (entry_price - price) * close_quantity - fee
+        
+        # 记录交易
+        trade_record = {
             'timestamp': timestamp,
+            'symbol': symbol,
             '类型': close_type,
-            '价格': close_price,
+            '价格': price,
             '数量': close_quantity,
-            '收益': (close_price - self.entry_price) * close_quantity - fee if '做多' in close_type 
-                else (self.entry_price - close_price) * close_quantity - fee,
+            '收益': profit,
             '手续费': fee,
-            '持仓时间(小时)': round(holding_hours, 2)  # 新增实际持仓时间
-        })
-        self.near_stop_loss = False
-        self.position = self.position - (close_quantity if self.position > 0 else -close_quantity)
-        self.capital += proceeds
-        self.total_profit += self.trades[-1]['收益']
-        self.max_added = self.max_added - 1
+            '方向': 'CLOSE_LONG' if current_position > 0 else 'CLOSE_SHORT'
+        }
+        self.trades.append(trade_record)
+        
+        # 更新持仓和资金
+        self.positions[symbol] -= (close_quantity if current_position > 0 else -close_quantity)
+        self.capital += profit
+        self.total_profit += profit
+
+    def _get_average_entry_price(self, symbol):
+        """获取平均入场价格"""
+        if symbol not in self.positions or self.positions[symbol] == 0:
+            return None
+            
+        # 简化实现：返回最近一次开仓价格
+        symbol_trades = [t for t in self.trades if t['symbol'] == symbol and t['收益'] is None]
+        if symbol_trades:
+            return symbol_trades[-1]['价格']
+        return None
+
+    def _record_positions(self, timestamp, multi_data):
+        """记录持仓和价差"""
+        # 记录各币种持仓
+        for symbol, position in self.positions.items():
+            if position != 0:
+                price = multi_data[symbol].loc[timestamp]['close'] if timestamp in multi_data[symbol].index else 0
+                self.positions_record.append({
+                    'timestamp': timestamp,
+                    'symbol': symbol,
+                    'position': position,
+                    'price': price,
+                    'capital': self.capital
+                })
+        
+        # 记录套利价差（如果有套利对）
+        if len(self.positions) >= 2:
+            # 计算当前套利组合的价值
+            portfolio_value = self.capital
+            for symbol, position in self.positions.items():
+                if symbol in multi_data and timestamp in multi_data[symbol].index:
+                    price = multi_data[symbol].loc[timestamp]['close']
+                    portfolio_value += position * price
+            
+            self.spread_history.append({
+                'timestamp': timestamp,
+                'portfolio_value': portfolio_value,
+                'net_exposure': sum(abs(pos) for pos in self.positions.values())
+            })
+
+    def _generate_arbitrage_report(self):
+        """生成套利策略报告 - 集成可视化收益曲线和指标计算"""
+        if not self.trades:
+            return {'error': 'No trades recorded'}
+        
+        # 创建交易DataFrame并确保格式兼容
+        trades_df = pd.DataFrame(self.trades)
+        
+        # 确保有timestamp列（generate_summary_report需要）
+        if 'timestamp' not in trades_df.columns:
+            # 如果没有timestamp，使用交易记录中的时间字段
+            time_col = next((col for col in trades_df.columns if 'time' in col.lower()), None)
+            if time_col:
+                trades_df['timestamp'] = trades_df[time_col]
+            else:
+                # 如果没有时间字段，创建默认时间序列
+                trades_df['timestamp'] = pd.date_range(start=self.backtest_start, periods=len(trades_df), freq='H')
+        
+        # 确保有收益列（generate_summary_report需要）
+        if '收益' not in trades_df.columns:
+            # 如果没有收益列，尝试从其他列计算
+            profit_col = next((col for col in trades_df.columns if 'profit' in col.lower() or 'pnl' in col.lower()), None)
+            if profit_col:
+                trades_df['收益'] = trades_df[profit_col]
+            else:
+                # 如果没有收益数据，使用默认值
+                trades_df['收益'] = 0
+        
+        # 生成与generate_summary_report兼容的交易文件
+        os.makedirs("回测报告", exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        trades_file = f"回测报告/arbitrage_trades_{timestamp}.xlsx"
+        
+        # 保存交易明细（generate_summary_report需要的格式）
+        with pd.ExcelWriter(trades_file, engine='openpyxl') as writer:
+            trades_df.to_excel(writer, sheet_name='交易明细', index=False)
+        
+        # 调用generate_summary_report生成可视化报告和指标
+        summary_report_path = generate_summary_report(trades_file)
+        
+        # 原有的套利分析功能
+        symbol_stats = {}
+        for symbol in set(trades_df.get('symbol', ['套利组合'])):
+            symbol_trades = trades_df[trades_df['symbol'] == symbol] if 'symbol' in trades_df.columns else trades_df
+            profitable_trades = symbol_trades[symbol_trades['收益'] > 0]
+            loss_trades = symbol_trades[symbol_trades['收益'] < 0]
+            
+            symbol_stats[symbol] = {
+                '总交易次数': len(symbol_trades),
+                '盈利交易次数': len(profitable_trades),
+                '亏损交易次数': len(loss_trades),
+                '胜率': len(profitable_trades) / len(symbol_trades) if len(symbol_trades) > 0 else 0,
+                '总收益': symbol_trades['收益'].sum(),
+                '平均收益': symbol_trades['收益'].mean(),
+                '最大盈利': symbol_trades['收益'].max(),
+                '最大亏损': symbol_trades['收益'].min()
+            }
+        
+        # 套利组合分析
+        portfolio_return = (self.capital - self.initial_capital) / self.initial_capital
+        total_trades = len(trades_df)
+        win_rate = len(trades_df[trades_df['收益'] > 0]) / total_trades if total_trades > 0 else 0
+        
+        # 生成详细的套利报告
+        detailed_report_path = f"回测报告/arbitrage_detailed_report_{timestamp}.xlsx"
+        
+        with pd.ExcelWriter(detailed_report_path, engine='openpyxl') as writer:
+            # 交易明细
+            trades_df.to_excel(writer, sheet_name='交易明细', index=False)
+            
+            # 币种统计
+            if symbol_stats:
+                stats_df = pd.DataFrame(symbol_stats).T
+                stats_df.to_excel(writer, sheet_name='币种统计')
+            
+            # 套利组合汇总
+            summary_data = {
+                '指标': ['初始资金', '最终资金', '总收益率', '总交易次数', '胜率', '套利对数量'],
+                '数值': [
+                    self.initial_capital,
+                    self.capital,
+                    portfolio_return * 100,
+                    total_trades,
+                    win_rate * 100,
+                    len(symbol_stats)
+                ]
+            }
+            pd.DataFrame(summary_data).to_excel(writer, sheet_name='组合汇总', index=False)
+            
+            # 价差历史（如果有）
+            if self.spread_history:
+                spread_df = pd.DataFrame(self.spread_history)
+                spread_df.to_excel(writer, sheet_name='价差历史', index=False)
+        
+        self.performance = {
+            'start_date': self.backtest_start,
+            'end_date': self.backtest_end,
+            'final_equity': self.capital,
+            'total_return': portfolio_return,
+            'win_rate': win_rate,
+            'symbol_stats': symbol_stats,
+            'trades_file': trades_file,
+            'summary_report_path': summary_report_path,
+            'detailed_report_path': os.path.abspath(detailed_report_path),
+            'visualization_chart': summary_report_path.replace('.xlsx', '_chart.png') if summary_report_path else None
+        }
+        
+        print(f"\n套利回测报告已生成:")
+        print(f"- 交易明细文件: {trades_file}")
+        print(f"- 可视化报告: {summary_report_path}")
+        print(f"- 详细套利分析: {detailed_report_path}")
+        print(f"- 收益曲线图表: {self.performance['visualization_chart']}")
+        
+        return self.performance
+    
+    def _calculate_quantity(self, signal_info):
+        """计算交易数量"""
+        price = signal_info.get('price', 1)
+        available_capital = self.capital * 0.1  # 使用10%资金
+        fee = available_capital * self.trade_fee
+        return (available_capital - fee) / price
 
     def _execute_real_trade(self, signal_info):
         """实盘交易执行（完整版）"""

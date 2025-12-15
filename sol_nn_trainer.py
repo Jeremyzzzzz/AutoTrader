@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 from data_adapter import DataAdapter
-from feature_utils import prepare_features, get_feature_columns, generate_labels, generate_labels_from_csv
+from feature_utils import prepare_features, get_feature_columns, generate_labels_from_csv
 import numpy as np
 from sklearn.preprocessing import StandardScaler
 from tqdm import tqdm
@@ -351,18 +351,10 @@ class SOLTrainer:
             input_start_time = timestamps[i].strftime('%m-%d %H:%M')
             input_end_time = timestamps[i+self.seq_length-1].strftime('%m-%d %H:%M')
             label_time = timestamps[label_idx].strftime('%m-%d %H:%M')
-
-            if i < 3:
-                print(f"样本{i} 输入时段: {input_start_time} 至 {input_end_time}")
-                print(f"标签时段: {label_time} (future_window={self.future_window}h)")
-                print(f"标签值: signal={labels[label_idx][0]}, return={labels[label_idx][3]:.8f}\n")
-            
             xs.append(data[i:i+self.seq_length])
             ys.append([
                 labels[label_idx][0],
-                labels[label_idx][1],
-                labels[label_idx][2],
-                labels[label_idx][3]
+                labels[label_idx][1]
             ])
         
         print(f"\n生成有效序列数量: {len(xs)} (总数据长度: {total_length})")
@@ -389,7 +381,8 @@ class SOLTrainer:
             start=self.train_start,
             end=self.train_end,
             btc_symbol='BTC_USDT_USDT',
-            eth_symbol='ETH_USDT_USDT'
+            eth_symbol='ETH_USDT_USDT',
+            doge_symbol='DOGE_USDT_USDT'
 
         )
         val_raw = self.data_adapter.load_data(
@@ -398,7 +391,8 @@ class SOLTrainer:
             start=self.val_start,
             end=self.val_end,
             btc_symbol='BTC_USDT_USDT',
-            eth_symbol='ETH_USDT_USDT'
+            eth_symbol='ETH_USDT_USDT',
+            doge_symbol='DOGE_USDT_USDT'
         )
         test_raw = self.data_adapter.load_data(
             symbol=symbol,
@@ -406,7 +400,8 @@ class SOLTrainer:
             start=self.test_start,
             end=self.test_end,
             btc_symbol='BTC_USDT_USDT',
-            eth_symbol='ETH_USDT_USDT'
+            eth_symbol='ETH_USDT_USDT',
+            doge_symbol='DOGE_USDT_USDT'
         )
         print("\n=== 处理滚动窗口 ===")
         train_df = process_rolling_data(train_raw)
@@ -464,7 +459,7 @@ class SOLTrainer:
                         parse_dates=['datetime'],
                         index_col='datetime')
     
-        df = df.dropna(subset=['signal', 'stop_loss', 'take_profit', 'return_pct'])
+        df = df.dropna(subset=['signal', 'return_pct'])
 
         #   # 新增调试信息
         # print(f"\n=== 特征列验证 ===")
@@ -475,7 +470,7 @@ class SOLTrainer:
             self.scaler.fit(df[get_feature_columns()])
         
         features = self.scaler.transform(df[get_feature_columns()])  # 使用过滤后的特征列
-        labels = df[['signal', 'stop_loss', 'take_profit', 'return_pct']].values
+        labels = df[['signal', 'return_pct']].values
         
         return features, labels, df
     def train_model(self, symbol, epochs=50, existing_model=None, conservative_rate=1.0):
@@ -586,7 +581,7 @@ class SOLTrainer:
                 optimizer.zero_grad()
                 
                 # 新增收益率权重计算
-                return_pct = targets[:, 3]  # 提取收益率数据
+                return_pct = targets[:, 1]  # 提取收益率数据
                 sample_weights = torch.exp(return_pct * 5)  # 指数放大高收益样本权重
                 sample_weights = sample_weights / sample_weights.mean()  # 新增归一化
                 # 修改损失计算部分，约第256行
@@ -599,7 +594,7 @@ class SOLTrainer:
                 # 计算收益损失（使用绝对收益率和信号匹配度）
                 pred_signals = (torch.sigmoid(outputs[:, 0]) > 0.5).long()
                 correct_direction = (pred_signals == targets[:, 0].long()).float()
-                abs_returns = targets[:, 3]
+                abs_returns = targets[:, 1]
                 
                 # 新增实际收益计算（修复缺失变量）
                 actual_returns = correct_direction * return_pct
@@ -641,9 +636,9 @@ class SOLTrainer:
 
                 
             # # # 统一评估训练集和验证集
-            # eval_result = self._evaluate_model(model, self.train_loader)
-            # train_acc = eval_result['acc']
-            # train_return = eval_result['avg_return']
+            eval_result = self._evaluate_model(model, self.train_loader)
+            train_acc = eval_result['acc']
+            train_return = eval_result['avg_return']
 
             val_result = self._evaluate_model(model, self.val_loader, is_val=True)
             current_val_return = val_result['total_return']
@@ -743,9 +738,9 @@ class SOLTrainer:
             # 修改报告输出格式
             print(f"\nEpoch {epoch+1} 综合报告:")
             print(f"[训练集] 损失: {total_loss/len(self.train_loader):.4f}")
-            # print(f"[训练集] 最终收益: {eval_result['total_return']:.2%} | 最大回撤: {eval_result['max_drawdown']:.2%}")
-            # print(f"[训练集] 损失: {total_loss/len(self.train_loader):.4f} | 准确率: {train_acc:.2%} | 平均收益: {train_return:.2%}")
-            # print(f"[训练集] 预测信号 | 做多: {eval_result['pred_long']} | 做空: {eval_result['pred_short']}")
+            print(f"[训练集] 最终收益: {eval_result['total_return']:.2%} | 最大回撤: {eval_result['max_drawdown']:.2%}")
+            print(f"[训练集] 损失: {total_loss/len(self.train_loader):.4f} | 准确率: {train_acc:.2%} | 平均收益: {train_return:.2%}")
+            print(f"[训练集] 预测信号 | 做多: {eval_result['pred_long']} | 做空: {eval_result['pred_short']}")
 
             print(f"\n[验证集] 准确率: {val_acc:.2%} | 平均收益: {val_return:.2%}")
             print(f"[验证集] 最终收益: {val_result['total_return']:.2%} | 最大回撤: {val_result['max_drawdown']:.2%}")
@@ -794,7 +789,6 @@ class SOLTrainer:
         # 训练结束后，确保恢复最佳模型
         if best_model_state is not None:
             model.load_state_dict(best_model_state)
-            print(f"\n✅ 成功恢复最佳epoch模型 (epoch {best_epoch+1}, 验证收益: {best_val_return:.2%})")
             
             # 验证恢复后的模型性能
             final_val_result = self._evaluate_model(model, self.val_loader, is_val=True)
@@ -805,86 +799,74 @@ class SOLTrainer:
         return model
 
     def _evaluate_model(self, model, data_loader, is_val=False):
-        """统一评估函数，新增收益率计算和特征重要性分析"""
         model.eval()
+        total_loss = 0
         all_preds = []
         all_targets = []
         total_returns = []
         all_max_probs = []
-        feature_importance = np.zeros(len(get_feature_columns()))
-        total_samples = 0
-        all_signals = []  # 新增信号方向存储
-        fixed_loader = DataLoader(data_loader.dataset, 
-                                batch_size=max(2, self.batch_size),
-                                shuffle=False)
-
-        # 新增：按置信度区间统计预测结果
+        all_signals = []  # 新增：收集所有信号用于分析
+        
+        # 新增置信度分箱统计
         confidence_bins = {
-            'low': {'preds': [], 'targets': []},      # 50%-60%
-            'medium': {'preds': [], 'targets': []},  # 60%-70%
-            'high': {'preds': [], 'targets': []}      # 70%+
+            'low': {'preds': [], 'targets': []},
+            'medium': {'preds': [], 'targets': []},
+            'high': {'preds': [], 'targets': []}
         }
-
-        # 修改梯度计算上下文
-        with torch.set_grad_enabled(True):
-            for inputs, targets in fixed_loader:
-                inputs = inputs.to(self.device).requires_grad_(True)
-                targets = targets.to(self.device)
-                
-                # 修改前向传播方式
+        
+        with torch.no_grad():
+            for inputs, targets in data_loader:
+                inputs, targets = inputs.to(self.device), targets.to(self.device)
                 outputs = model(inputs)
                 
-                # 预测和收益计算部分保持无梯度
-                # === 修改信号处理逻辑 ===
-                with torch.no_grad():
-                    # 获取当前预测信号
-                    current_preds = (torch.sigmoid(outputs[:, 0]) > 0.5).long()
-                    true_signals = targets[:, 0].long()
-                    return_pct = targets[:, 3]
-
-                    # 计算信号概率
-                    prob_long = torch.sigmoid(outputs[:, 0])
-                    prob_short = 1 - prob_long
-                    max_probs = torch.maximum(prob_long, prob_short)
+                # 计算信号概率
+                prob_long = torch.sigmoid(outputs[:, 0])
+                prob_short = 1 - prob_long
+                max_probs = torch.maximum(prob_long, prob_short)
+                
+                # 修复：简化有效性过滤，只检查信号列
+                true_signals = targets[:, 0].long()
+                return_pct = targets[:, 1]
+                current_preds = (torch.sigmoid(outputs[:, 0]) > 0.5).long()
+                
+                # 修改有效性过滤逻辑（修复IndexError）
+                valid_mask = (true_signals != -1)  # 只检查有效信号
+                valid_preds = current_preds[valid_mask]
+                valid_true = true_signals[valid_mask]
+                valid_returns = return_pct[valid_mask]
+                valid_max_probs = max_probs[valid_mask]
                     
-                    # 有效性过滤保持原有逻辑
-                    valid_mask = (targets[:, 1] != 0.5) & (targets[:, 2] != 0.5) & (true_signals != -1)
-                    valid_preds = current_preds[valid_mask]  # 使用当前预测信号
-                    valid_true = true_signals[valid_mask]
-                    valid_returns = return_pct[valid_mask]
-                    valid_max_probs = max_probs[valid_mask]
+                # 按置信度区间分类统计
+                for i in range(len(valid_preds)):
+                    prob = valid_max_probs[i].item()
+                    pred = valid_preds[i].item()
+                    true = valid_true[i].item()
                     
-                    # 按置信度区间分类统计
-                    for i in range(len(valid_preds)):
-                        prob = valid_max_probs[i].item()
-                        pred = valid_preds[i].item()
-                        true = valid_true[i].item()
-                        
-                        if 0.5 <= prob < 0.6:
-                            confidence_bins['low']['preds'].append(pred)
-                            confidence_bins['low']['targets'].append(true)
-                        elif 0.6 <= prob < 0.7:
-                            confidence_bins['medium']['preds'].append(pred)
-                            confidence_bins['medium']['targets'].append(true)
-                        elif prob >= 0.7:
-                            confidence_bins['high']['preds'].append(pred)
-                            confidence_bins['high']['targets'].append(true)
-                    
-                    all_signals.extend(valid_preds)  # 新增
-                    # 保持与model_paintor相同的收益率调整逻辑
-                    adjusted_returns = torch.where(
-                        valid_preds == valid_true,
-                        valid_returns,
-                        -valid_returns
-                    )
-                    
-                    # 收集有效数据
-                    total_returns.extend(adjusted_returns.cpu().numpy())
-                    all_preds.extend(valid_preds.cpu().numpy())
-                    all_targets.extend(valid_true.cpu().numpy())
-                    
-                    # 只统计有效样本的概率
-                    all_max_probs.extend(valid_max_probs.cpu().numpy())
+                    if 0.5 <= prob < 0.6:
+                        confidence_bins['low']['preds'].append(pred)
+                        confidence_bins['low']['targets'].append(true)
+                    elif 0.6 <= prob < 0.7:
+                        confidence_bins['medium']['preds'].append(pred)
+                        confidence_bins['medium']['targets'].append(true)
+                    elif prob >= 0.7:
+                        confidence_bins['high']['preds'].append(pred)
+                        confidence_bins['high']['targets'].append(true)
+                
+                all_signals.extend(valid_preds)  # 新增
+                # 保持与model_paintor相同的收益率调整逻辑
+                adjusted_returns = torch.where(
+                    valid_preds == valid_true,
+                    valid_returns,
+                    -valid_returns
+                )
+                
+                # 收集有效数据
+                total_returns.extend(adjusted_returns.cpu().numpy())
+                all_preds.extend(valid_preds.cpu().numpy())
+                all_targets.extend(valid_true.cpu().numpy())
+                
+                # 只统计有效样本的概率
+                all_max_probs.extend(valid_max_probs.cpu().numpy())
                 
                 # 新增概率分布分析
             if len(all_max_probs) > 0:
@@ -1401,7 +1383,7 @@ if __name__ == "__main__":
         'seq_length': config['seq_length'],
         'existing_model': config.get('existing_model'),
         'cv_config': config.get('cv_config', {}),
-        'conservative_rate': 0.5,
+        'conservative_rate': 0.01,
         'plot_validation': True,  # 启用绘图功能
     })
     
@@ -1425,31 +1407,31 @@ if __name__ == "__main__":
     #     print(f"\n✅ 最终模型已保存至: {model_path}")
 
 
-    # # 修改后的训练循环
-    # for symbol in config['symbols']:
-    #     total_epochs = config.get('epochs', 50)
-    #     model = None
+    # 修改后的训练循环
+    for symbol in config['symbols']:
+        total_epochs = config.get('epochs', 50)
+        model = None
         
-    #     # 检查是否存在已有模型
-    #     model_path = os.path.join("model", f"{symbol}_nn_model.pth")
-    #     if os.path.exists(model_path):
-    #         load_choice = input("检测到已有模型，是否加载？(y/n): ")
-    #         if load_choice.lower() == 'y':
-    #             base_model = EnhancedSOLModel(len(get_feature_columns())).to(trainer.device)
-    #             model = trainer.load_model(symbol, base_model)
+        # 检查是否存在已有模型
+        model_path = os.path.join("model", f"{symbol}_nn_model.pth")
+        if os.path.exists(model_path):
+            load_choice = input("检测到已有模型，是否加载？(y/n): ")
+            if load_choice.lower() == 'y':
+                base_model = EnhancedSOLModel(len(get_feature_columns())).to(trainer.device)
+                model = trainer.load_model(symbol, base_model)
         
-    #     # 首次训练或需要重新训练
-    #     if model is None:
-    #         print("\n开始全新训练...")
-    #         model = trainer.train(symbol=symbol, epochs=total_epochs, is_save=True)
-    #     else:
-    #         print(f"\n继续训练 (当前总轮次: {total_epochs})")
-    #         additional_epochs = int(input("请输入追加训练次数 (0退出): "))
-    #         if additional_epochs <= 0:
-    #             break
-    #         model = trainer.train(symbol=symbol, epochs=additional_epochs, 
-    #                                 existing_model=model, is_save=False)
-    #         total_epochs += additional_epochs
+        # 首次训练或需要重新训练
+        if model is None:
+            print("\n开始全新训练...")
+            model = trainer.train(symbol=symbol, epochs=total_epochs, is_save=True)
+        else:
+            print(f"\n继续训练 (当前总轮次: {total_epochs})")
+            additional_epochs = int(input("请输入追加训练次数 (0退出): "))
+            if additional_epochs <= 0:
+                break
+            model = trainer.train(symbol=symbol, epochs=additional_epochs, 
+                                    existing_model=model, is_save=False)
+            total_epochs += additional_epochs
         
     #     # 保存模型（新增保存校验）
     #     if model:
@@ -1462,20 +1444,20 @@ if __name__ == "__main__":
     #         print(f"模型已更新: {model_path}")
 
     # 执行滚动交叉验证
-    for symbol in config['symbols']:
-        print(f"\n=== 开始滚动验证 {symbol} ===")
-        results = trainer.rolling_cross_validation(
-            symbol=symbol,
-            epochs=config.get('epochs', 100)
-        )
+    # for symbol in config['symbols']:
+    #     print(f"\n=== 开始滚动验证 {symbol} ===")
+    #     results = trainer.rolling_cross_validation(
+    #         symbol=symbol,
+    #         epochs=config.get('epochs', 100)
+    #     )
         
-        # 可以选择保存最终的综合模型
-        if input("\n是否保存最终模型？(y/n): ").lower() == 'y':
-            # 选择最佳折叠的模型作为最终模型
-            best_idx = pd.DataFrame(results)['val_return'].idxmax()
-            best_model_info = trainer.best_models[best_idx]
+    #     # 可以选择保存最终的综合模型
+    #     if input("\n是否保存最终模型？(y/n): ").lower() == 'y':
+    #         # 选择最佳折叠的模型作为最终模型
+    #         best_idx = pd.DataFrame(results)['val_return'].idxmax()
+    #         best_model_info = trainer.best_models[best_idx]
             
-            final_model_path = os.path.join("model", f"{symbol}_final_model.pth")
-            torch.save(best_model_info, final_model_path)
-            print(f"最终模型已保存至: {final_model_path}")
+    #         final_model_path = os.path.join("model", f"{symbol}_final_model.pth")
+    #         torch.save(best_model_info, final_model_path)
+    #         print(f"最终模型已保存至: {final_model_path}")
     

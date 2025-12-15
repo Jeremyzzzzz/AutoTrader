@@ -15,12 +15,12 @@
             "val_window_days": 60,
             "test_window_days": 30,
             "step_months": 1,
-            "initial_train_start": "2023-03-01",
-            "initial_train_end": "2025-03-01",
-            "initial_val_start": "2025-03-02",
-            "initial_val_end": "2025-05-01",
-            "initial_test_start": "2025-05-02",
-            "initial_test_end": "2025-06-01"
+            "initial_train_start": "2023-05-01",
+            "initial_train_end": "2025-05-01",
+            "initial_val_start": "2025-05-02",
+            "initial_val_end": "2025-07-01",
+            "initial_test_start": "2024-06-02",
+            "initial_test_end": "2024-07-01"
         },
         "early_stop_patience": 50,
         "save_epoch_range": 5,

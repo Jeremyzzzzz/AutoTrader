@@ -19,7 +19,7 @@ class DataAdapter:
         if source == self.SOURCE_LOCAL and path and not os.path.exists(path):
             os.makedirs(path)
 
-    def load_data(self, symbol, timeframe, start, end, btc_symbol=None, eth_symbol=None):
+    def load_data(self, symbol, timeframe, start, end, btc_symbol=None, eth_symbol=None, doge_symbol=None):
 
         """
         加载历史数据
@@ -33,34 +33,56 @@ class DataAdapter:
         if self.source == self.SOURCE_LOCAL:
             main_df = self._load_from_local(symbol, timeframe, start, end)
             if btc_symbol:
-                # 加载BTC数据并合并
+                # 修改：合并所有OHLCV列而不仅仅是close
                 btc_df = self._load_from_local(btc_symbol, timeframe, start, end)
-                main_df = main_df.join(btc_df[['close']].rename(columns={'close': 'btc_close'}), how='left')
-                main_df['btc_close'].fillna(method='ffill', inplace=True)  # 前向填充
-                main_df['btc_close'].fillna(method='bfill', inplace=True)  # 后向填充
+                main_df = main_df.join(btc_df[['open', 'high', 'low', 'close', 'volume']]
+                                    .rename(columns=lambda x: f'btc_{x}'), how='left')
+                main_df[['btc_open', 'btc_high', 'btc_low', 'btc_close', 'btc_volume']] = \
+                    main_df[['btc_open', 'btc_high', 'btc_low', 'btc_close', 'btc_volume']].fillna(method='ffill').fillna(method='bfill')
+            
             if eth_symbol:
-                # 加载ETH数据并合并
+                # 同理修改ETH的合并方式
                 eth_df = self._load_from_local(eth_symbol, timeframe, start, end)
-                main_df = main_df.join(eth_df[['close']].rename(columns={'close': 'eth_close'}), how='left')
-                main_df['eth_close'].fillna(method='ffill', inplace=True)  # 前向填充
-                main_df['eth_close'].fillna(method='bfill', inplace=True)  # 后向填充
+                main_df = main_df.join(eth_df[['open', 'high', 'low', 'close', 'volume']]
+                                    .rename(columns=lambda x: f'eth_{x}'), how='left')
+                main_df[['eth_open', 'eth_high', 'eth_low', 'eth_close', 'eth_volume']] = \
+                    main_df[['eth_open', 'eth_high', 'eth_low', 'eth_close', 'eth_volume']].fillna(method='ffill').fillna(method='bfill')
+            
+            if doge_symbol:
+                # 同理修改DOGE的合并方式
+                doge_df = self._load_from_local(doge_symbol, timeframe, start, end)
+                main_df = main_df.join(doge_df[['open', 'high', 'low', 'close', 'volume']]
+                                    .rename(columns=lambda x: f'doge_{x}'), how='left')
+                main_df[['doge_open', 'doge_high', 'doge_low', 'doge_close', 'doge_volume']] = \
+                    main_df[['doge_open', 'doge_high', 'doge_low', 'doge_close', 'doge_volume']].fillna(method='ffill').fillna(method='bfill')
 
             return main_df
         
         elif self.source == self.SOURCE_BINANCE:
             main_df = self._load_from_binance(symbol, timeframe, start, end)
             if btc_symbol:
-                # 加载BTC数据并合并
-                btc_df = self._load_from_binance('BTCUSDT', timeframe, start, end)
-                main_df = main_df.join(btc_df[['close']].rename(columns={'close': 'btc_close'}), how='left')
-                main_df['btc_close'].fillna(method='ffill', inplace=True)  # 前向填充
-                main_df['btc_close'].fillna(method='bfill', inplace=True)  # 后向填充
+                # 修改：合并所有OHLCV列而不仅仅是close
+                btc_df = self._load_from_binance(btc_symbol, timeframe, start, end)
+                main_df = main_df.join(btc_df[['open', 'high', 'low', 'close', 'volume']]
+                                    .rename(columns=lambda x: f'btc_{x}'), how='left')
+                main_df[['btc_open', 'btc_high', 'btc_low', 'btc_close', 'btc_volume']] = \
+                    main_df[['btc_open', 'btc_high', 'btc_low', 'btc_close', 'btc_volume']].fillna(method='ffill').fillna(method='bfill')
+            
             if eth_symbol:
-                # 加载ETH数据并合并
-                eth_df = self._load_from_binance('ETHUSDT', timeframe, start, end)
-                main_df = main_df.join(eth_df[['close']].rename(columns={'close': 'eth_close'}), how='left')
-                main_df['eth_close'].fillna(method='ffill', inplace=True)  # 前向填充
-                main_df['eth_close'].fillna(method='bfill', inplace=True)  # 后向填充
+                # 同理修改ETH的合并方式
+                eth_df = self._load_from_binance(eth_symbol, timeframe, start, end)
+                main_df = main_df.join(eth_df[['open', 'high', 'low', 'close', 'volume']]
+                                    .rename(columns=lambda x: f'eth_{x}'), how='left')
+                main_df[['eth_open', 'eth_high', 'eth_low', 'eth_close', 'eth_volume']] = \
+                    main_df[['eth_open', 'eth_high', 'eth_low', 'eth_close', 'eth_volume']].fillna(method='ffill').fillna(method='bfill')
+            
+            if doge_symbol:
+                # 同理修改DOGE的合并方式
+                doge_df = self._load_from_binance(doge_symbol, timeframe, start, end)
+                main_df = main_df.join(doge_df[['open', 'high', 'low', 'close', 'volume']]
+                                    .rename(columns=lambda x: f'doge_{x}'), how='left')
+                main_df[['doge_open', 'doge_high', 'doge_low', 'doge_close', 'doge_volume']] = \
+                main_df[['doge_open', 'doge_high', 'doge_low', 'doge_close', 'doge_volume']].fillna(method='ffill').fillna(method='bfill')
 
             return main_df
         else:

@@ -98,7 +98,7 @@ def main():
     # 初始化交易所
     exchange = ccxt.binance({
         'enableRateLimit': True,
-        'options': {'defaultType': 'future'}
+        'XRPtions': {'defaultType': 'future'}
     })
     
     # 加载市场数据
@@ -124,7 +124,7 @@ def main():
     # 遍历所有永续合约
     for market in perpetual_markets:
         symbol_ccxt = market['symbol']
-        if symbol_ccxt not in ["BTC/USDT:USDT"]:
+        if symbol_ccxt not in ["DOGE/USDT:USDT"]:
             continue
         exchange_symbol = market['id']
         # 清理非法字符并标准化文件名
@@ -138,7 +138,7 @@ def main():
         
         try:
             # 定义需要获取的时间框架
-            timeframes = ['1h']
+            timeframes = ['15m']
             
             # 获取K线数据
             for tf in timeframes:
