@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 from data_adapter import DataAdapter
-from feature_utils import prepare_features, get_feature_columns, generate_labels, generate_labels_from_csv
+from feature_utils import prepare_features, get_feature_columns, get_feature_columns_input, generate_labels, generate_labels_from_csv
 import numpy as np
 from sklearn.preprocessing import StandardScaler
 from tqdm import tqdm
@@ -119,7 +119,7 @@ class SOLTrainer:
         self.best_epochs = []
         self.loss_weights = {
             'signal': config.get('signal_weight', 1), #1.0
-            'return': config.get('return_weight', 50),  # 默认提高收益项权重， #50
+            'return': config.get('return_weight', 0),  # 默认提高收益项权重， #50
             'smooth': config.get('smooth_weight', 0),    # 提高平滑项权重 #2
             'drawdown': config.get('drawdown_weight', 0)  # 新增回撤惩罚项
         }
@@ -472,9 +472,9 @@ class SOLTrainer:
         # print("期望的特征列:", get_feature_columns())
         # print("缺失的列:", list(set(get_feature_columns()) - set(df.columns)))
         if mode == 'train':
-            self.scaler.fit(df[get_feature_columns()])
+            self.scaler.fit(df[get_feature_columns_input()])
         
-        features = self.scaler.transform(df[get_feature_columns()])  # 使用过滤后的特征列
+        features = self.scaler.transform(df[get_feature_columns_input()])  # 使用过滤后的特征列
         labels = df[['signal', 'stop_loss', 'take_profit', 'return_pct']].values
         
         return features, labels, df
@@ -526,7 +526,7 @@ class SOLTrainer:
             # 增强L2正则化
             weight_decay = 0.01 / conservative_rate  
         else:
-            model = EnhancedSOLModel(len(get_feature_columns())).to(self.device)
+            model = EnhancedSOLModel(len(get_feature_columns_input())).to(self.device)
             base_lr = 0.001 * conservative_rate
             head_lr = 0.005 * conservative_rate
             # 增强L2正则化
@@ -641,9 +641,9 @@ class SOLTrainer:
 
                 
             # # # 统一评估训练集和验证集
-            # eval_result = self._evaluate_model(model, self.train_loader)
-            # train_acc = eval_result['acc']
-            # train_return = eval_result['avg_return']
+            eval_result = self._evaluate_model(model, self.train_loader)
+            train_acc = eval_result['acc']
+            train_return = eval_result['avg_return']
 
             val_result = self._evaluate_model(model, self.val_loader, is_val=True)
             current_val_return = val_result['total_return']
@@ -743,9 +743,9 @@ class SOLTrainer:
             # 修改报告输出格式
             print(f"\nEpoch {epoch+1} 综合报告:")
             print(f"[训练集] 损失: {total_loss/len(self.train_loader):.4f}")
-            # print(f"[训练集] 最终收益: {eval_result['total_return']:.2%} | 最大回撤: {eval_result['max_drawdown']:.2%}")
-            # print(f"[训练集] 损失: {total_loss/len(self.train_loader):.4f} | 准确率: {train_acc:.2%} | 平均收益: {train_return:.2%}")
-            # print(f"[训练集] 预测信号 | 做多: {eval_result['pred_long']} | 做空: {eval_result['pred_short']}")
+            print(f"[训练集] 最终收益: {eval_result['total_return']:.2%} | 最大回撤: {eval_result['max_drawdown']:.2%}")
+            print(f"[训练集] 损失: {total_loss/len(self.train_loader):.4f} | 准确率: {train_acc:.2%} | 平均收益: {train_return:.2%}")
+            print(f"[训练集] 预测信号 | 做多: {eval_result['pred_long']} | 做空: {eval_result['pred_short']}")
 
             print(f"\n[验证集] 准确率: {val_acc:.2%} | 平均收益: {val_return:.2%}")
             print(f"[验证集] 最终收益: {val_result['total_return']:.2%} | 最大回撤: {val_result['max_drawdown']:.2%}")
@@ -786,10 +786,6 @@ class SOLTrainer:
             f" Val({self.val_start.date()}~{self.val_end.date()})")
         print(f"最佳epoch: {fold_results['best_epoch']} 验证收益: {fold_results['best_val_return']:.2%}")
         # 训练结束后恢复最佳回撤模型
-        # if best_drawdown_model_state is not None:
-        #     model.load_state_dict(best_drawdown_model_state)
-        #     print(f"\n🔥 最终使用最小回撤模型 (回撤: {best_max_drawdown:.2%})")
-    
         # self._analyze_feature_importance()
         # 训练结束后，确保恢复最佳模型
         if best_model_state is not None:
@@ -811,7 +807,7 @@ class SOLTrainer:
         all_targets = []
         total_returns = []
         all_max_probs = []
-        feature_importance = np.zeros(len(get_feature_columns()))
+        feature_importance = np.zeros(len(get_feature_columns_input()))
         total_samples = 0
         all_signals = []  # 新增信号方向存储
         fixed_loader = DataLoader(data_loader.dataset, 
@@ -1093,7 +1089,7 @@ class SOLTrainer:
         
         # 计算平均重要性
         avg_importance = np.mean(self.feature_importance_history, axis=0)
-        feature_names = get_feature_columns()
+        feature_names = get_feature_columns_input()
         
         # 生成特征报告
         report = pd.DataFrame({
@@ -1401,7 +1397,7 @@ if __name__ == "__main__":
         'seq_length': config['seq_length'],
         'existing_model': config.get('existing_model'),
         'cv_config': config.get('cv_config', {}),
-        'conservative_rate': 0.5,
+        'conservative_rate': 1,
         'plot_validation': True,  # 启用绘图功能
     })
     
@@ -1425,57 +1421,57 @@ if __name__ == "__main__":
     #     print(f"\n✅ 最终模型已保存至: {model_path}")
 
 
-    # # 修改后的训练循环
-    # for symbol in config['symbols']:
-    #     total_epochs = config.get('epochs', 50)
-    #     model = None
+    # 修改后的训练循环
+    for symbol in config['symbols']:
+        total_epochs = config.get('epochs', 50)
+        model = None
         
-    #     # 检查是否存在已有模型
-    #     model_path = os.path.join("model", f"{symbol}_nn_model.pth")
-    #     if os.path.exists(model_path):
-    #         load_choice = input("检测到已有模型，是否加载？(y/n): ")
-    #         if load_choice.lower() == 'y':
-    #             base_model = EnhancedSOLModel(len(get_feature_columns())).to(trainer.device)
-    #             model = trainer.load_model(symbol, base_model)
+        # 检查是否存在已有模型
+        model_path = os.path.join("model", f"{symbol}_nn_model.pth")
+        if os.path.exists(model_path):
+            load_choice = input("检测到已有模型，是否加载？(y/n): ")
+            if load_choice.lower() == 'y':
+                base_model = EnhancedSOLModel(len(get_feature_columns_input())).to(trainer.device)
+                model = trainer.load_model(symbol, base_model)
         
-    #     # 首次训练或需要重新训练
-    #     if model is None:
-    #         print("\n开始全新训练...")
-    #         model = trainer.train(symbol=symbol, epochs=total_epochs, is_save=True)
-    #     else:
-    #         print(f"\n继续训练 (当前总轮次: {total_epochs})")
-    #         additional_epochs = int(input("请输入追加训练次数 (0退出): "))
-    #         if additional_epochs <= 0:
-    #             break
-    #         model = trainer.train(symbol=symbol, epochs=additional_epochs, 
-    #                                 existing_model=model, is_save=False)
-    #         total_epochs += additional_epochs
+        # 首次训练或需要重新训练
+        if model is None:
+            print("\n开始全新训练...")
+            model = trainer.train(symbol=symbol, epochs=total_epochs, is_save=True)
+        else:
+            print(f"\n继续训练 (当前总轮次: {total_epochs})")
+            additional_epochs = int(input("请输入追加训练次数 (0退出): "))
+            if additional_epochs <= 0:
+                break
+            model = trainer.train(symbol=symbol, epochs=additional_epochs, 
+                                    existing_model=model, is_save=False)
+            total_epochs += additional_epochs
         
-    #     # 保存模型（新增保存校验）
-    #     if model:
-    #         torch.save({
-    #             'model_state_dict': model.state_dict(),
-    #             'scaler_mean': trainer.scaler.mean_,
-    #             'scaler_scale': trainer.scaler.scale_,
-    #             'total_epochs': total_epochs
-    #         }, model_path)
-    #         print(f"模型已更新: {model_path}")
+        # 保存模型（新增保存校验）
+        if model:
+            torch.save({
+                'model_state_dict': model.state_dict(),
+                'scaler_mean': trainer.scaler.mean_,
+                'scaler_scale': trainer.scaler.scale_,
+                'total_epochs': total_epochs
+            }, model_path)
+            print(f"模型已更新: {model_path}")
 
     # 执行滚动交叉验证
-    for symbol in config['symbols']:
-        print(f"\n=== 开始滚动验证 {symbol} ===")
-        results = trainer.rolling_cross_validation(
-            symbol=symbol,
-            epochs=config.get('epochs', 100)
-        )
+    # for symbol in config['symbols']:
+    #     print(f"\n=== 开始滚动验证 {symbol} ===")
+    #     results = trainer.rolling_cross_validation(
+    #         symbol=symbol,
+    #         epochs=config.get('epochs', 100)
+    #     )
         
-        # 可以选择保存最终的综合模型
-        if input("\n是否保存最终模型？(y/n): ").lower() == 'y':
-            # 选择最佳折叠的模型作为最终模型
-            best_idx = pd.DataFrame(results)['val_return'].idxmax()
-            best_model_info = trainer.best_models[best_idx]
+    #     # 可以选择保存最终的综合模型
+    #     if input("\n是否保存最终模型？(y/n): ").lower() == 'y':
+    #         # 选择最佳折叠的模型作为最终模型
+    #         best_idx = pd.DataFrame(results)['val_return'].idxmax()
+    #         best_model_info = trainer.best_models[best_idx]
             
-            final_model_path = os.path.join("model", f"{symbol}_final_model.pth")
-            torch.save(best_model_info, final_model_path)
-            print(f"最终模型已保存至: {final_model_path}")
+    #         final_model_path = os.path.join("model", f"{symbol}_final_model.pth")
+    #         torch.save(best_model_info, final_model_path)
+    #         print(f"最终模型已保存至: {final_model_path}")
     

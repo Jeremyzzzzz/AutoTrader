@@ -1,6 +1,6 @@
 {
     "model_train": {
-        "symbols": ["SOL_USDT_USDT"],
+        "symbols": ["BTC_USDT_USDT"],
         "timeframe": "1h",
         "data_path": "回测结果训练集",
         "epochs": 100,
@@ -11,16 +11,16 @@
         "future_window": 1,
         "cv_config": {
             "num_folds": 200,
-            "train_window_days": 730,
-            "val_window_days": 60,
+            "train_window_days": 1095,
+            "val_window_days": 30,
             "test_window_days": 30,
             "step_months": 1,
-            "initial_train_start": "2023-03-01",
-            "initial_train_end": "2025-03-01",
-            "initial_val_start": "2025-03-02",
-            "initial_val_end": "2025-05-01",
-            "initial_test_start": "2025-05-02",
-            "initial_test_end": "2025-06-01"
+            "initial_train_start": "2022-06-01",
+            "initial_train_end": "2025-08-01",
+            "initial_val_start": "2025-08-02",
+            "initial_val_end": "2025-09-01",
+            "initial_test_start": "2025-07-02",
+            "initial_test_end": "2025-08-01"
         },
         "early_stop_patience": 50,
         "save_epoch_range": 5,

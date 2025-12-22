@@ -94,15 +94,19 @@ def get_feature_columns():
     """统一管理所有特征列（与训练代码完全一致）"""
     return [
         'open', 'high', 'low', 'close', 'volume',
-        # K线形状特征
-        'body_size', 'upper_shadow', 'lower_shadow', 
-        'body_position', 'shadow_ratio', 'price_range',
-        'hammer', 'hanging_man', 'doji', 'engulfing',
-        'morning_star', 'evening_star', 'three_white_soldiers',
-        'three_black_crows', 'piercing_line', 'dark_cloud_cover',
-        'harami', 'inside_bar', 'outside_bar', 'marubozu',
-        'spinning_top', 'tweezer_top', 'tweezer_bottom',
-        'shooting_star', 'inverted_hammer', 'belt_hold'
+        'ma6', 'ma24', 'rsi_ma6',
+        'atr', 'rsi', 'volume_ratio','macd_signal','macd',
+        'price_change', 'price_change_abs', 'price_trend',
+        'rsi_momentum', 'macd_histogram', 'distance_to_resistance', 'distance_to_support'
+    ]
+
+def get_feature_columns_input():
+    """统一管理所有特征列（与训练代码完全一致）"""
+    return [
+        'ma6', 'ma24', 'rsi_ma6',
+        'atr', 'rsi', 'volume_ratio','macd',
+        'price_change', 'price_trend',
+        'rsi_momentum', 'macd_histogram'
     ]
 
 def generate_labels(data, future_window=4):
@@ -157,119 +161,60 @@ def generate_labels_from_csv(df, future_window=4):
     return labels[['signal', 'stop_loss', 'take_profit', 'return_pct']].fillna(0)
 
 def prepare_features(data, window_mode=False):
+
+    # min_length = 72  # 与策略序列长度一致
+    # if len(data) < min_length:
+    #     raise ValueError(f"特征生成需要至少{min_length}根K线，当前输入: {len(data)}")
     """纯特征生成函数"""
     df = data.copy()
     df.index = pd.to_datetime(df.index)
     
-    # === K线形状特征计算 ===
+    # === 技术指标计算 ===
+    # 移动平均
+    df['ma6'] = df['close'].rolling(6).mean()
+    df['ma24'] = df['close'].rolling(24).mean()
     
-    # 1. 基本K线形态特征
-    df['body_size'] = (df['close'] - df['open']).abs() / df['close']  # 实体大小（相对）
-    df['upper_shadow'] = (df['high'] - df[['open', 'close']].max(axis=1)) / df['close']  # 上影线比例
-    df['lower_shadow'] = (df[['open', 'close']].min(axis=1) - df['low']) / df['close']  # 下影线比例
-    df['body_position'] = (df['close'] - df['low']) / (df['high'] - df['low'] + 1e-6)  # 实体位置
-    df['shadow_ratio'] = df['upper_shadow'] / (df['lower_shadow'] + 1e-6)  # 影线比例
-    df['price_range'] = (df['high'] - df['low']) / df['close']  # 价格波动范围
+    # 波动率特征
+    df['atr'] = calculate_atr(df, 12)
     
-    # 2. 单根K线形态识别
-    # 锤子线
-    df['hammer'] = ((df['lower_shadow'] > 2 * df['body_size']) & 
-                   (df['upper_shadow'] < df['body_size'] * 0.3) &
-                   (df['close'] > df['open'])).astype(int)
-    
-    # 上吊线
-    df['hanging_man'] = ((df['lower_shadow'] > 2 * df['body_size']) & 
-                        (df['upper_shadow'] < df['body_size'] * 0.3) &
-                        (df['close'] < df['open'])).astype(int)
-    
-    # 十字星
-    df['doji'] = (df['body_size'] < 0.001).astype(int)
-    
-    # 光头光脚阳线
-    df['marubozu'] = ((df['upper_shadow'] < 0.001) & 
-                     (df['lower_shadow'] < 0.001) &
-                     (df['close'] > df['open'])).astype(int)
-    
-    # 纺锤线
-    df['spinning_top'] = ((df['body_size'] < df['price_range'] * 0.3) &
-                         (df['upper_shadow'] > df['body_size']) &
-                         (df['lower_shadow'] > df['body_size'])).astype(int)
-    
-    # 射击之星
-    df['shooting_star'] = ((df['upper_shadow'] > 2 * df['body_size']) &
-                          (df['lower_shadow'] < df['body_size'] * 0.3) &
-                          (df['close'] < df['open'])).astype(int)
-    
-    # 倒锤线
-    df['inverted_hammer'] = ((df['upper_shadow'] > 2 * df['body_size']) &
-                           (df['lower_shadow'] < df['body_size'] * 0.3) &
-                           (df['close'] > df['open'])).astype(int)
-    
-    # 3. 多根K线组合形态（使用滚动窗口）
-    # 吞没形态
-    df['engulfing'] = ((df['close'] > df['open'].shift(1)) & 
-                      (df['open'] < df['close'].shift(1)) &
-                      (df['body_size'] > df['body_size'].shift(1) * 1.5)).astype(int)
-    
-    # 孕线形态
-    df['harami'] = ((df['high'] < df['high'].shift(1)) &
-                   (df['low'] > df['low'].shift(1)) &
-                   (df['body_size'] < df['body_size'].shift(1) * 0.5)).astype(int)
-    
-    # 内部 bar
-    df['inside_bar'] = ((df['high'] < df['high'].shift(1)) &
-                       (df['low'] > df['low'].shift(1))).astype(int)
-    
-    # 外部 bar
-    df['outside_bar'] = ((df['high'] > df['high'].shift(1)) &
-                        (df['low'] < df['low'].shift(1))).astype(int)
-    
-    # 早晨之星（3根K线）
-    df['morning_star'] = ((df['close'].shift(2) < df['open'].shift(2)) &  # 第一根阴线
-                         (df['body_size'].shift(1) < df['body_size'].shift(2) * 0.3) &  # 第二根小实体
-                         (df['close'] > df['open'].shift(2))).astype(int)  # 第三根阳线突破
-    
-    # 黄昏之星（3根K线）
-    df['evening_star'] = ((df['close'].shift(2) > df['open'].shift(2)) &  # 第一根阳线
-                         (df['body_size'].shift(1) < df['body_size'].shift(2) * 0.3) &  # 第二根小实体
-                         (df['close'] < df['open'].shift(2))).astype(int)  # 第三根阴线突破
-    
-    # 三白兵
-    df['three_white_soldiers'] = ((df['close'] > df['open']) &
-                                 (df['close'].shift(1) > df['open'].shift(1)) &
-                                 (df['close'].shift(2) > df['open'].shift(2)) &
-                                 (df['close'] > df['close'].shift(1)) &
-                                 (df['close'].shift(1) > df['close'].shift(2))).astype(int)
-    
-    # 三只乌鸦
-    df['three_black_crows'] = ((df['close'] < df['open']) &
-                              (df['close'].shift(1) < df['open'].shift(1)) &
-                              (df['close'].shift(2) < df['open'].shift(2)) &
-                              (df['close'] < df['close'].shift(1)) &
-                              (df['close'].shift(1) < df['close'].shift(2))).astype(int)
-    
-    # 穿刺形态
-    df['piercing_line'] = ((df['close'].shift(1) < df['open'].shift(1)) &  # 前一根阴线
-                          (df['open'] < df['low'].shift(1)) &  # 开盘低于前低
-                          (df['close'] > (df['open'].shift(1) + df['close'].shift(1)) / 2)).astype(int)  # 收盘超过前实体中点
-    
-    # 乌云盖顶
-    df['dark_cloud_cover'] = ((df['close'].shift(1) > df['open'].shift(1)) &  # 前一根阳线
-                             (df['open'] > df['high'].shift(1)) &  # 开盘高于前高
-                             (df['close'] < (df['open'].shift(1) + df['close'].shift(1)) / 2)).astype(int)  # 收盘低于前实体中点
-    
-    # 镊子顶
-    df['tweezer_top'] = ((df['high'] == df['high'].shift(1)) &
-                        (df['close'] < df['open'])).astype(int)
-    
-    # 镊子底
-    df['tweezer_bottom'] = ((df['low'] == df['low'].shift(1)) &
-                           (df['close'] > df['open'])).astype(int)
-    
-    # 捉腰带线
-    df['belt_hold'] = ((df['marubozu'] == 1) |  # 光头光脚
-                      ((df['upper_shadow'] < 0.001) & (df['close'] > df['open'])) |  # 光头阳线
-                      ((df['lower_shadow'] < 0.001) & (df['close'] < df['open']))).astype(int)  # 光脚阴线
+    # 动量指标
+    df['rsi'] = calculate_rsi(df['close'], 14)
 
-    return df[get_feature_columns()].dropna()
+    if window_mode:
+        window_size = 24
+        df['macd'] = df['close'].rolling(window=window_size, min_periods=window_size).apply(
+            lambda x: calculate_macd(pd.Series(x))[0].iloc[-1]
+        )
+        df['macd_signal'] = df['close'].rolling(window=window_size, min_periods=window_size).apply(
+            lambda x: calculate_macd(pd.Series(x))[1].iloc[-1]
+        )
+    else:
+        macd, macd_signal = calculate_macd(df['close'])
+        df['macd'] = macd
+        df['macd_signal'] = macd_signal
+    
+    # 特征交叉
+    df['rsi_ma6'] = df['rsi'] * df['ma6']
+    # df['atr_macd'] = df['atr'] * df['macd']
+    
+    # 成交量特征
+    df['volume_ratio'] = np.log(df['volume'] / df['volume'].rolling(6).mean() + 1e-6)
+    
+
+        # 价格变化特征
+    df['price_change'] = df['close'].pct_change()
+    df['price_change_abs'] = df['price_change'].abs()
+    df['price_trend'] = df['price_change'].rolling(6).sum()
+
+    # # 支撑阻力特征
+    df['resistance_level'] = df['high'].rolling(24).max()
+    df['support_level'] = df['low'].rolling(24).min()
+    df['distance_to_resistance'] = (df['resistance_level'] - df['close']) / df['close']
+    df['distance_to_support'] = (df['close'] - df['support_level']) / df['close']
+
+    # # 动量确认特征
+    df['rsi_momentum'] = df['rsi'] - df['rsi'].shift(3)
+    df['macd_histogram'] = df['macd'] - df['macd_signal']
+
+    return df[get_feature_columns()].dropna()  # 添加必要的原始列
     
